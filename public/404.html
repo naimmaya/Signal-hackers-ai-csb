@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Signal Hackers AI</title>
+    <script>
+      // GitHub Pages SPA fallback redirect preserving deep links under /Signal-hackers-ai-csb/
+      (function () {
+        var base = '/Signal-hackers-ai-csb/';
+        try {
+          var path = window.location.pathname + window.location.search + window.location.hash;
+          if (path && path !== base) {
+            sessionStorage.setItem('gh_pages_redirect', path);
+          }
+        } catch (e) {
+          // Ignore storage errors
+        }
+        window.location.replace(base);
+      })();
+    </script>
+  </head>
+  <body style="background:#030a0f;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+    <p>Redirecting to Signal Hackers AI…</p>
+  </body>
+</html>

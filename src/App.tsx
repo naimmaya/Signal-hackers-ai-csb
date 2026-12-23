@@ -3,21 +3,33 @@ import {
   Battery,
   BatteryCharging,
   Brain,
+  Bug,
   Camera,
   Check,
   ChevronRight,
   Clock,
+  Code2,
   ExternalLink,
+  FileText,
+  Flag,
+  Globe,
+  LayoutDashboard,
   Loader2,
+  Menu,
   MessageSquare,
   Mic,
   MicOff,
   Monitor,
+  Network,
+  Newspaper,
+  Radar,
   Send,
   Settings,
+  ShieldAlert,
   Smartphone,
   Sparkles,
   Square,
+  Terminal,
   VideoOff,
   X,
 } from 'lucide-react';
@@ -25,26 +37,45 @@ import { ParticleGlobe } from './components/ParticleGlobe';
 import { ModulePanels } from './components/ModulePanels';
 import { PhoneControlPanel } from './components/PhoneControlPanel';
 import { DeepResearchOverlay } from './components/DeepResearchOverlay';
+import { ConfirmActionModal } from './components/cyber/ConfirmActionModal';
+import { WebsiteSecurityView } from './components/cyber/WebsiteSecurityView';
+import { IpIntelView } from './components/cyber/IpIntelView';
+import { CodeScannerView } from './components/cyber/CodeScannerView';
+import { NetworkSecurityView } from './components/cyber/NetworkSecurityView';
+import { PhishingDetectorView } from './components/cyber/PhishingDetectorView';
+import { MalwareEduView } from './components/cyber/MalwareEduView';
+import { LinuxLabView } from './components/cyber/LinuxLabView';
+import { CtfLabView } from './components/cyber/CtfLabView';
+import { SecurityNewsView } from './components/cyber/SecurityNewsView';
+import { ReportCenterView } from './components/cyber/ReportCenterView';
 import { useArcherLive } from './hooks/useArcherLive';
+import { useSpeechRecognition } from './hooks/useSpeechRecognition';
+import { apiUrl, isStaticFrontendOnly, markBackendUnavailable, readJsonSafe } from './config/api';
+import { runLocalCommand } from './utils/localCommands';
 import {
   DEFAULT_SOUL,
   INITIAL_MEMORIES,
   INITIAL_TASKS,
+  type AppView,
   type BatteryInfo,
   type ChatMessage,
   type ClientToolAction,
+  type DeviceTrust,
   type MemoryCategory,
   type MemoryItem,
+  type NetworkDevice,
   type PanelType,
+  type PendingConfirmation,
   type PhoneActionRecord,
   type QuickLaunchAction,
   type ResearchSession,
+  type SecurityReport,
   type SoulConfig,
   type TaskItem,
   type TimerItem,
 } from './types';
 
-const APP_LOGO_IMAGE = '/assets/aistudio/file_0000000084b881f485286a78bbfab9eb_d9989093.png';
+const APP_LOGO_IMAGE = `${import.meta.env.BASE_URL}assets/aistudio/file_0000000084b881f485286a78bbfab9eb_d9989093.png`;
 
 const STORAGE_KEYS = {
   memories: 'archer_memories_v1',
@@ -53,13 +84,32 @@ const STORAGE_KEYS = {
   messages: 'archer_messages_v1',
   research: 'archer_research_v1',
   actions: 'archer_phone_actions_v1',
+  reports: 'sh_cyber_reports_v1',
+  devices: 'sh_network_devices_v1',
+  linuxDone: 'sh_linux_exercises_v1',
+  ctfSolved: 'sh_ctf_solved_v1',
 };
 
-function loadJson<T>(key: string, fallback: T): T {
+function loadArray<T>(key: string, fallback: T[]): T[] {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadObject<T extends object>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as T;
+    }
+    return fallback;
   } catch {
     return fallback;
   }
@@ -72,15 +122,47 @@ interface BatteryManagerLike {
   removeEventListener: (event: string, listener: () => void) => void;
 }
 
+const NAV_GROUPS: Array<{
+  heading: string;
+  items: Array<{ id: AppView; label: string; shortDesc: string; icon: React.ReactNode }>;
+}> = [
+  {
+    heading: 'Command',
+    items: [
+      { id: 'overview', label: 'Overview & AI', shortDesc: 'Voice, vision & quick hub', icon: <LayoutDashboard className="h-4 w-4" /> },
+    ],
+  },
+  {
+    heading: 'Defense Tools',
+    items: [
+      { id: 'website', label: 'Website Security', shortDesc: 'SSL, headers & DNS', icon: <Globe className="h-4 w-4" /> },
+      { id: 'ip', label: 'IP Intelligence', shortDesc: 'Public IP, DNS & RDAP', icon: <Radar className="h-4 w-4" /> },
+      { id: 'code', label: 'Code Scanner', shortDesc: 'HTML, CSS, JS & Python', icon: <Code2 className="h-4 w-4" /> },
+      { id: 'network', label: 'Network Security', shortDesc: 'Inventory & hardening', icon: <Network className="h-4 w-4" /> },
+      { id: 'phishing', label: 'Phishing Detector', shortDesc: 'Safe URL & SMS check', icon: <ShieldAlert className="h-4 w-4" /> },
+      { id: 'malware', label: 'Malware Education', shortDesc: 'Static file metadata', icon: <Bug className="h-4 w-4" /> },
+    ],
+  },
+  {
+    heading: 'Labs & Intel',
+    items: [
+      { id: 'linux', label: 'Linux Lab', shortDesc: 'Interactive terminal', icon: <Terminal className="h-4 w-4" /> },
+      { id: 'ctf', label: 'CTF Training Lab', shortDesc: 'Web, crypto & forensics', icon: <Flag className="h-4 w-4" /> },
+      { id: 'news', label: 'Security News', shortDesc: 'CVEs & advisories', icon: <Newspaper className="h-4 w-4" /> },
+      { id: 'reports', label: 'Report Center', shortDesc: 'History & PDF export', icon: <FileText className="h-4 w-4" /> },
+    ],
+  },
+];
+
 export default function App() {
   const [memories, setMemories] = useState<MemoryItem[]>(() =>
-    loadJson<MemoryItem[]>(STORAGE_KEYS.memories, INITIAL_MEMORIES)
+    loadArray<MemoryItem>(STORAGE_KEYS.memories, INITIAL_MEMORIES)
   );
   const [tasks, setTasks] = useState<TaskItem[]>(() =>
-    loadJson<TaskItem[]>(STORAGE_KEYS.tasks, INITIAL_TASKS)
+    loadArray<TaskItem>(STORAGE_KEYS.tasks, INITIAL_TASKS)
   );
   const [soul, setSoul] = useState<SoulConfig>(() => {
-    const saved = loadJson<Partial<SoulConfig>>(STORAGE_KEYS.soul, DEFAULT_SOUL);
+    const saved = loadObject<Partial<SoulConfig>>(STORAGE_KEYS.soul, DEFAULT_SOUL);
     const merged: SoulConfig = { ...DEFAULT_SOUL, ...saved };
     if (!saved.assistantName || saved.assistantName === 'Archer AI') {
       merged.assistantName = 'Signal Hackers AI';
@@ -88,19 +170,35 @@ export default function App() {
     return merged;
   });
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    loadJson<ChatMessage[]>(STORAGE_KEYS.messages, [])
+    loadArray<ChatMessage>(STORAGE_KEYS.messages, [])
   );
   const [researchHistory, setResearchHistory] = useState<ResearchSession[]>(() =>
-    loadJson<ResearchSession[]>(STORAGE_KEYS.research, [])
+    loadArray<ResearchSession>(STORAGE_KEYS.research, [])
   );
   const [actionHistory, setActionHistory] = useState<PhoneActionRecord[]>(() =>
-    loadJson<PhoneActionRecord[]>(STORAGE_KEYS.actions, [])
+    loadArray<PhoneActionRecord>(STORAGE_KEYS.actions, [])
   );
+  const [reports, setReports] = useState<SecurityReport[]>(() =>
+    loadArray<SecurityReport>(STORAGE_KEYS.reports, [])
+  );
+  const [networkDevices, setNetworkDevices] = useState<NetworkDevice[]>(() =>
+    loadArray<NetworkDevice>(STORAGE_KEYS.devices, [])
+  );
+  const [linuxDone, setLinuxDone] = useState<string[]>(() =>
+    loadArray<string>(STORAGE_KEYS.linuxDone, [])
+  );
+  const [ctfSolved, setCtfSolved] = useState<string[]>(() =>
+    loadArray<string>(STORAGE_KEYS.ctfSolved, [])
+  );
+
   const [timers, setTimers] = useState<TimerItem[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+  const [activeView, setActiveView] = useState<AppView>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activePanel, setActivePanel] = useState<PanelType>('none');
   const [logoModalOpen, setLogoModalOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
   const [activeResearch, setActiveResearch] = useState<ResearchSession | null>(null);
   const [researchMinimized, setResearchMinimized] = useState(false);
   const [isResearching, setIsResearching] = useState(false);
@@ -126,7 +224,6 @@ export default function App() {
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameIntervalRef = useRef<number | null>(null);
-
   const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback(
@@ -140,58 +237,40 @@ export default function App() {
 
   // Persist local state
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.memories, JSON.stringify(memories));
-    } catch {
-      // ignore quota errors
-    }
+    try { localStorage.setItem(STORAGE_KEYS.memories, JSON.stringify(memories)); } catch { /* ignore */ }
   }, [memories]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.tasks, JSON.stringify(tasks));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(STORAGE_KEYS.tasks, JSON.stringify(tasks)); } catch { /* ignore */ }
   }, [tasks]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.soul, JSON.stringify(soul));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(STORAGE_KEYS.soul, JSON.stringify(soul)); } catch { /* ignore */ }
   }, [soul]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages.slice(-60)));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(messages.slice(-60))); } catch { /* ignore */ }
   }, [messages]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.research, JSON.stringify(researchHistory.slice(0, 15)));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(STORAGE_KEYS.research, JSON.stringify(researchHistory.slice(0, 15))); } catch { /* ignore */ }
   }, [researchHistory]);
-
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.actions, JSON.stringify(actionHistory.slice(0, 30)));
-    } catch {
-      // ignore
-    }
+    try { localStorage.setItem(STORAGE_KEYS.actions, JSON.stringify(actionHistory.slice(0, 30))); } catch { /* ignore */ }
   }, [actionHistory]);
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(reports.slice(0, 50))); } catch { /* ignore */ }
+  }, [reports]);
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.devices, JSON.stringify(networkDevices.slice(0, 100))); } catch { /* ignore */ }
+  }, [networkDevices]);
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.linuxDone, JSON.stringify(linuxDone)); } catch { /* ignore */ }
+  }, [linuxDone]);
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.ctfSolved, JSON.stringify(ctfSolved)); } catch { /* ignore */ }
+  }, [ctfSolved]);
 
   const playAlarmChime = useCallback(() => {
     try {
       const ctx = new AudioContext();
-      const notes = [880, 1174.66, 880];
-      notes.forEach((freq, idx) => {
+      [880, 1174.66, 880].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sine';
@@ -204,12 +283,9 @@ export default function App() {
         osc.start(ctx.currentTime + idx * 0.22);
         osc.stop(ctx.currentTime + idx * 0.22 + 0.21);
       });
-    } catch {
-      // ignore audio context restrictions
-    }
+    } catch { /* ignore */ }
   }, []);
 
-  // Tick active timers every second and play chime when finished
   useEffect(() => {
     if (timers.length === 0) return;
     const id = window.setInterval(() => {
@@ -238,14 +314,10 @@ export default function App() {
     (label: string, seconds: number) => {
       const dur = Math.max(5, Math.min(86400, Math.round(seconds)));
       const now = Date.now();
-      const item: TimerItem = {
-        id: `tmr-${now}-${Math.random().toString(36).slice(2, 5)}`,
-        label,
-        durationSec: dur,
-        endsAt: now + dur * 1000,
-        completed: false,
-      };
-      setTimers((prev) => [item, ...prev]);
+      setTimers((prev) => [
+        { id: `tmr-${now}-${Math.random().toString(36).slice(2, 5)}`, label, durationSec: dur, endsAt: now + dur * 1000, completed: false },
+        ...prev,
+      ]);
       setNowMs(now);
       setActionHistory((prev) => [
         {
@@ -266,35 +338,22 @@ export default function App() {
     setTimers((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Read real device battery level when supported by browser
   useEffect(() => {
-    const nav = navigator as Navigator & {
-      getBattery?: () => Promise<BatteryManagerLike>;
-    };
+    const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryManagerLike> };
     if (!nav.getBattery) return;
-
     let batteryObj: BatteryManagerLike | null = null;
     const syncBattery = () => {
       if (!batteryObj) return;
-      setBattery({
-        level: batteryObj.level * 100,
-        charging: batteryObj.charging,
-        supported: true,
-      });
+      setBattery({ level: batteryObj.level * 100, charging: batteryObj.charging, supported: true });
     };
-
-    nav
-      .getBattery()
+    nav.getBattery()
       .then((bat) => {
         batteryObj = bat;
         syncBattery();
         bat.addEventListener('levelchange', syncBattery);
         bat.addEventListener('chargingchange', syncBattery);
       })
-      .catch(() => {
-        // unsupported or blocked
-      });
-
+      .catch(() => { /* unsupported */ });
     return () => {
       if (batteryObj) {
         batteryObj.removeEventListener('levelchange', syncBattery);
@@ -303,7 +362,6 @@ export default function App() {
     };
   }, []);
 
-  // Handlers for CRUD operations
   const addMemory = useCallback(
     (fact: string, category: MemoryCategory = 'note') => {
       const item: MemoryItem = {
@@ -339,19 +397,13 @@ export default function App() {
   );
 
   const toggleTask = useCallback((id: string) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t))
-    );
+    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t)));
   }, []);
 
   const completeTaskByTitle = useCallback(
     (keyword: string) => {
       const lower = keyword.toLowerCase();
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.title.toLowerCase().includes(lower) ? { ...t, completed: true } : t
-        )
-      );
+      setTasks((prev) => prev.map((t) => (t.title.toLowerCase().includes(lower) ? { ...t, completed: true } : t)));
       showToast(`Completed task matching "${keyword}"`, 'success');
     },
     [showToast]
@@ -361,7 +413,30 @@ export default function App() {
     setTasks((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Media controls (Camera & Screen Share)
+  const saveReport = useCallback((report: SecurityReport) => {
+    setReports((prev) => [report, ...prev.slice(0, 49)]);
+  }, []);
+
+  const addNetworkDevice = useCallback((d: Omit<NetworkDevice, 'id' | 'lastChecked'>) => {
+    const item: NetworkDevice = {
+      ...d,
+      id: `dev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      lastChecked: new Date().toISOString(),
+    };
+    setNetworkDevices((prev) => [item, ...prev]);
+    showToast(`Added device: ${item.name}`, 'success');
+  }, [showToast]);
+
+  const updateDeviceTrust = useCallback((id: string, trust: DeviceTrust) => {
+    setNetworkDevices((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, trust, lastChecked: new Date().toISOString() } : d))
+    );
+  }, []);
+
+  const deleteNetworkDevice = useCallback((id: string) => {
+    setNetworkDevices((prev) => prev.filter((d) => d.id !== id));
+  }, []);
+
   const stopMedia = useCallback(() => {
     if (frameIntervalRef.current) {
       window.clearInterval(frameIntervalRef.current);
@@ -387,6 +462,7 @@ export default function App() {
       });
       setMediaStream(stream);
       setMediaMode('camera');
+      setActiveView('overview');
       showToast('Live camera connected', 'success');
     } catch {
       showToast('Camera permission denied or unavailable', 'error');
@@ -404,15 +480,11 @@ export default function App() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false,
-      });
-      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-        stopMedia();
-      });
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => stopMedia());
       setMediaStream(stream);
       setMediaMode('screen');
+      setActiveView('overview');
       showToast('Screen sharing started', 'success');
     } catch {
       showToast('Screen share canceled', 'info');
@@ -436,11 +508,9 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-    return dataUrl.split(',')[1] || null;
+    return canvas.toDataURL('image/jpeg', 0.72).split(',')[1] || null;
   }, []);
 
-  // Tool action executor shared by Live API and /api/chat
   const executeClientAction = useCallback(
     (action: ClientToolAction) => {
       const p = action.payload;
@@ -450,7 +520,7 @@ export default function App() {
           addTask(
             title,
             String(p.due || 'Today'),
-            (p.priority === 'high' || p.priority === 'low' ? p.priority : 'normal')
+            p.priority === 'high' || p.priority === 'low' ? p.priority : 'normal'
           );
         }
       } else if (action.type === 'complete_task') {
@@ -460,14 +530,14 @@ export default function App() {
         const fact = String(p.fact || '').trim();
         const cat = String(p.category || 'note');
         if (fact) {
-          addMemory(
-            fact,
-            cat === 'preference' || cat === 'personal' || cat === 'work' ? cat : 'note'
-          );
+          addMemory(fact, cat === 'preference' || cat === 'personal' || cat === 'work' ? cat : 'note');
         }
       } else if (action.type === 'open_panel') {
-        const panel = String(p.panel || 'none') as PanelType;
-        setActivePanel(panel);
+        setActivePanel(String(p.panel || 'none') as PanelType);
+      } else if (action.type === 'open_view') {
+        const view = String(p.view || 'overview') as AppView;
+        setActiveView(view);
+        setSidebarOpen(false);
       } else if (action.type === 'open_camera') {
         startCamera();
       } else if (action.type === 'open_screen') {
@@ -510,12 +580,10 @@ export default function App() {
               reason: rec.detail,
             });
           }
-          showToast(`Ready: ${rec.title}`, 'success');
+          showToast(`Prepared: ${rec.title}`, 'info');
         }
       } else if (action.type === 'set_timer') {
-        const seconds = Number(p.seconds || 60);
-        const label = String(p.label || 'Timer');
-        startTimer(label, seconds);
+        startTimer(String(p.label || 'Timer'), Number(p.seconds || 60));
       } else if (action.type === 'copy_text') {
         const text = String(p.text || '');
         const label = String(p.label || 'Note');
@@ -545,7 +613,6 @@ export default function App() {
     [addMemory, addTask, completeTaskByTitle, showToast, startCamera, startScreenShare, startTimer]
   );
 
-  // Live API hook
   const {
     status,
     setStatus,
@@ -568,12 +635,7 @@ export default function App() {
       if (isFinal && text) {
         setMessages((prev) => [
           ...prev,
-          {
-            id: `u-${Date.now()}`,
-            role: 'user',
-            text,
-            timestamp: new Date().toISOString(),
-          },
+          { id: `u-${Date.now()}`, role: 'user', text, timestamp: new Date().toISOString() },
         ]);
       }
     },
@@ -582,22 +644,15 @@ export default function App() {
       if (isFinal && text) {
         setMessages((prev) => [
           ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text,
-            timestamp: new Date().toISOString(),
-          },
+          { id: `a-${Date.now()}`, role: 'assistant', text, timestamp: new Date().toISOString() },
         ]);
       }
     },
     onAction: executeClientAction,
-    onError: (msg) => {
-      showToast(msg, 'error');
-    },
+    onError: (msg) => showToast(msg, 'error'),
+    onNotice: (msg) => showToast(msg, 'info'),
   });
 
-  // Stream ≤ 1 FPS frames to Live API when camera/screen is active alongside Live voice
   useEffect(() => {
     if (frameIntervalRef.current) {
       window.clearInterval(frameIntervalRef.current);
@@ -617,27 +672,70 @@ export default function App() {
     };
   }, [captureFrameBase64, isLive, mediaMode, mediaStream, sendVideoFrame]);
 
-  // Direct text/multimodal chat via /api/chat (Gemini Interactions API + Search Grounding + Function Calling)
   const sendChatMessage = useCallback(
     async (text: string, includeMediaFrame = false) => {
       const cleanText = text.trim();
       if (!cleanText || isSending) return;
 
       const frame = includeMediaFrame || mediaMode !== 'none' ? captureFrameBase64() : null;
-      const userMsg: ChatMessage = {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        text: cleanText,
-        timestamp: new Date().toISOString(),
-        imagePreview: frame ? `data:image/jpeg;base64,${frame}` : undefined,
-      };
-      setMessages((prev) => [...prev, userMsg]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `u-${Date.now()}`,
+          role: 'user',
+          text: cleanText,
+          timestamp: new Date().toISOString(),
+          imagePreview: frame ? `data:image/jpeg;base64,${frame}` : undefined,
+        },
+      ]);
       setUserText(cleanText);
+
+      const finishWithLocalFallback = () => {
+        const local = runLocalCommand(cleanText, soul);
+        setArcherText(local.reply);
+
+        if (local.requiresConfirmation && local.actions.length > 0) {
+          setConfirmation({
+            title: 'Confirm Sensitive Action',
+            description: `${local.reply} Continue and prepare this action?`,
+            confirmLabel: 'Confirm & Prepare',
+            tone: 'warning',
+            onConfirm: () => {
+              local.actions.forEach(executeClientAction);
+            },
+          });
+        } else {
+          local.actions.forEach(executeClientAction);
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: local.reply,
+            timestamp: new Date().toISOString(),
+            quickLaunch: local.quickLaunch,
+            actions: local.actionLabels.length > 0 ? local.actionLabels : undefined,
+          },
+        ]);
+        if (soul.autoSpeak && !isLive) {
+          speakWithTts(local.reply);
+        } else {
+          setStatus(isLive ? 'listening' : 'idle');
+        }
+      };
+
+      if (isStaticFrontendOnly()) {
+        finishWithLocalFallback();
+        return;
+      }
+
       setIsSending(true);
       setStatus('thinking');
 
       try {
-        const res = await fetch('/api/chat', {
+        const res = await fetch(apiUrl('/api/chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -653,103 +751,119 @@ export default function App() {
           }),
         });
 
-        const data = (await res.json()) as {
+        const parsed = await readJsonSafe<{
           reply?: string;
           error?: string;
           actions?: ClientToolAction[];
           quickLaunch?: QuickLaunchAction[];
-          research?: ResearchSession | null;
           sources?: ResearchSession['sources'];
           actionLabels?: string[];
-        };
+        }>(res);
 
-        if (!res.ok) {
-          throw new Error(data.error || 'Could not reach Signal Hackers AI.');
+        if (parsed.unavailable) {
+          finishWithLocalFallback();
+          return;
+        }
+        if (!parsed.data || !res.ok) {
+          throw new Error(parsed.data?.error || parsed.errorMessage || 'Could not reach Signal Hackers AI.');
         }
 
-        const reply = data.reply || 'Done.';
+        const reply = parsed.data.reply || 'Done.';
         setArcherText(reply);
-
-        if (Array.isArray(data.actions)) {
-          data.actions.forEach(executeClientAction);
+        if (Array.isArray(parsed.data.actions)) {
+          parsed.data.actions.forEach(executeClientAction);
         }
-
-        const assistantMsg: ChatMessage = {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text: reply,
-          timestamp: new Date().toISOString(),
-          sources: data.sources,
-          quickLaunch: data.quickLaunch,
-          actions: data.actionLabels,
-        };
-        setMessages((prev) => [...prev, assistantMsg]);
-
-        if (soul.autoSpeak && !isLive) {
-          speakWithTts(reply);
-        } else {
-          setStatus(isLive ? 'listening' : 'idle');
-        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: reply,
+            timestamp: new Date().toISOString(),
+            sources: parsed.data?.sources,
+            quickLaunch: parsed.data?.quickLaunch,
+            actions: parsed.data?.actionLabels,
+          },
+        ]);
+        if (soul.autoSpeak && !isLive) speakWithTts(reply);
+        else setStatus(isLive ? 'listening' : 'idle');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Something went wrong.';
-        showToast(msg, 'error');
+        if (err instanceof TypeError) {
+          markBackendUnavailable();
+          finishWithLocalFallback();
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Something went wrong.', 'error');
         setStatus('error');
         setTimeout(() => setStatus(isLive ? 'listening' : 'idle'), 1800);
       } finally {
         setIsSending(false);
       }
     },
-    [
-      battery,
-      captureFrameBase64,
-      executeClientAction,
-      isLive,
-      isSending,
-      mediaMode,
-      memories,
-      messages,
-      setStatus,
-      showToast,
-      soul,
-      speakWithTts,
-      tasks,
-    ]
+    [battery, captureFrameBase64, executeClientAction, isLive, isSending, mediaMode, memories, messages, setStatus, showToast, soul, speakWithTts, tasks]
   );
 
-  // Live Google Search grounded research endpoint
+  // Browser Web Speech API recognition (works in Bengali & English even without backend!)
+  const speechRec = useSpeechRecognition({
+    language: soul.language,
+    onTranscript: (transcript, isFinal) => {
+      setUserText(transcript);
+      if (isFinal) {
+        setQuickInput('');
+        sendChatMessage(transcript);
+      } else {
+        setQuickInput(transcript);
+      }
+    },
+    onNotice: (msg) => showToast(msg, 'info'),
+  });
+
   const runResearch = useCallback(
     async (query: string) => {
       const clean = query.trim();
       if (!clean || isResearching) return;
+
+      if (isStaticFrontendOnly()) {
+        showToast('Live AI web summaries require the optional backend. Use Security News for CVE records and trusted feeds.', 'info');
+        setActiveView('news');
+        return;
+      }
 
       setIsResearching(true);
       setStatus('thinking');
       setUserText(clean);
 
       try {
-        const res = await fetch('/api/research', {
+        const res = await fetch(apiUrl('/api/research'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: clean, language: soul.language }),
         });
-        const data = (await res.json()) as ResearchSession & { error?: string };
-        if (!res.ok) {
-          throw new Error(data.error || 'Failed to fetch live headlines.');
+        const parsed = await readJsonSafe<ResearchSession & { error?: string }>(res);
+        if (parsed.unavailable) {
+          showToast('Live AI web summaries require the optional backend.', 'info');
+          setStatus(isLive ? 'listening' : 'idle');
+          return;
+        }
+        if (!parsed.data || !res.ok) {
+          throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to fetch live headlines.');
         }
 
-        setResearchHistory((prev) => [data, ...prev.slice(0, 14)]);
-        setActiveResearch(data);
+        setResearchHistory((prev) => [parsed.data!, ...prev.slice(0, 14)]);
+        setActiveResearch(parsed.data);
         setResearchMinimized(false);
         setActivePanel('none');
-        setArcherText(data.summary);
+        setArcherText(parsed.data.summary);
 
-        if (soul.autoSpeak && !isLive) {
-          speakWithTts(data.summary);
-        } else {
-          setStatus(isLive ? 'listening' : 'idle');
-        }
+        if (soul.autoSpeak && !isLive) speakWithTts(parsed.data.summary);
+        else setStatus(isLive ? 'listening' : 'idle');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Research failed.', 'error');
+        if (err instanceof TypeError) {
+          markBackendUnavailable();
+          showToast('Live AI web summaries require the optional backend.', 'info');
+        } else {
+          showToast(err instanceof Error ? err.message : 'Research failed.', 'error');
+        }
         setStatus(isLive ? 'listening' : 'idle');
       } finally {
         setIsResearching(false);
@@ -767,33 +881,54 @@ export default function App() {
   };
 
   const handleStopButton = () => {
-    if (isLive) {
-      stopLive();
-    } else if (status === 'speaking') {
+    if (isLive) stopLive();
+    else if (status === 'speaking') {
       stopOutputAudio();
       setStatus('idle');
-    } else {
+    } else if (!isStaticFrontendOnly()) {
       startLive();
+    } else {
+      speechRec.toggleListening();
     }
   };
 
   const handleClearHistory = () => {
-    setMessages([]);
-    setArcherText('-');
-    setUserText('-');
-    showToast('Conversation cleared', 'info');
+    setConfirmation({
+      title: 'Clear Conversation History',
+      description: 'This will remove all saved chat messages from this browser.',
+      confirmLabel: 'Clear Chat',
+      tone: 'danger',
+      onConfirm: () => {
+        setMessages([]);
+        setArcherText('-');
+        setUserText('-');
+        showToast('Conversation cleared', 'info');
+      },
+    });
   };
 
   const handleResetAll = () => {
-    setMemories(INITIAL_MEMORIES);
-    setTasks(INITIAL_TASKS);
-    setSoul(DEFAULT_SOUL);
-    setMessages([]);
-    setResearchHistory([]);
-    setActiveResearch(null);
-    setArcherText('-');
-    setUserText('-');
-    showToast('Reset to defaults', 'info');
+    setConfirmation({
+      title: 'Reset All Local Data',
+      description: 'This clears memories, tasks, saved reports, network inventory, and lab progress stored on this device.',
+      confirmLabel: 'Reset Everything',
+      tone: 'danger',
+      onConfirm: () => {
+        setMemories(INITIAL_MEMORIES);
+        setTasks(INITIAL_TASKS);
+        setSoul(DEFAULT_SOUL);
+        setMessages([]);
+        setResearchHistory([]);
+        setReports([]);
+        setNetworkDevices([]);
+        setLinuxDone([]);
+        setCtfSolved([]);
+        setActiveResearch(null);
+        setArcherText('-');
+        setUserText('-');
+        showToast('All local data reset to defaults', 'info');
+      },
+    });
   };
 
   const remainingTasks = tasks.filter((t) => !t.completed).length;
@@ -807,7 +942,6 @@ export default function App() {
     icon: React.ReactNode;
     accentBox: string;
     accentStroke: string;
-    dotColor: string;
     yDesktop: number;
   }> = [
     {
@@ -816,25 +950,22 @@ export default function App() {
       icon: <Brain className="h-4 w-4 text-slate-950" />,
       accentBox: 'bg-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.4)]',
       accentStroke: '#22d3ee',
-      dotColor: 'bg-cyan-400',
       yDesktop: 52,
     },
     {
       id: 'chat',
       label: 'CHAT',
       icon: <MessageSquare className="h-4 w-4 text-slate-950" />,
-      accentBox: 'bg-amber-400 shadow-[0_0_16px_rgba(251,191,36,0.4)]',
-      accentStroke: '#f59e0b',
-      dotColor: 'bg-amber-400',
+      accentBox: 'bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.4)]',
+      accentStroke: '#10b981',
       yDesktop: 122,
     },
     {
       id: 'soul',
       label: 'SOUL',
       icon: <Sparkles className="h-4 w-4 text-slate-950" />,
-      accentBox: 'bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.4)]',
-      accentStroke: '#10b981',
-      dotColor: 'bg-emerald-400',
+      accentBox: 'bg-amber-400 shadow-[0_0_16px_rgba(251,191,36,0.4)]',
+      accentStroke: '#f59e0b',
       yDesktop: 192,
     },
     {
@@ -843,58 +974,198 @@ export default function App() {
       icon: <Settings className="h-4 w-4 text-slate-950" />,
       accentBox: 'bg-slate-300 shadow-[0_0_12px_rgba(148,163,184,0.3)]',
       accentStroke: '#94a3b8',
-      dotColor: 'bg-slate-300',
       yDesktop: 262,
     },
   ];
 
-  const statusLabel =
-    status === 'connecting'
-      ? 'CONNECTING'
-      : status === 'listening'
-      ? 'LISTENING'
-      : status === 'thinking'
-      ? 'THINKING'
-      : status === 'speaking'
-      ? 'SPEAKING'
-      : status === 'error'
-      ? 'ERROR'
-      : 'STANDBY';
+  const statusLabel = speechRec.isListening
+    ? 'LISTENING (MIC)'
+    : status === 'connecting'
+    ? 'CONNECTING'
+    : status === 'listening'
+    ? 'LISTENING'
+    : status === 'thinking'
+    ? 'THINKING'
+    : status === 'speaking'
+    ? 'SPEAKING'
+    : status === 'error'
+    ? 'ERROR'
+    : isStaticFrontendOnly()
+    ? 'STANDALONE'
+    : 'STANDBY';
+
+  const quickModules = NAV_GROUPS.flatMap((g) => g.items).filter((i) => i.id !== 'overview');
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col bg-[#030d14]/95">
+      <div className="flex items-center justify-between gap-2 border-b border-cyan-500/20 px-4 py-4">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveView('overview');
+            setSidebarOpen(false);
+          }}
+          className="flex min-w-0 items-center gap-2.5 text-left"
+        >
+          <img
+            src={APP_LOGO_IMAGE}
+            alt="Signal Hackers AI"
+            className="h-10 w-10 shrink-0 rounded-xl border border-cyan-400/60 object-cover shadow-[0_0_14px_rgba(34,211,238,0.35)]"
+          />
+          <div className="min-w-0">
+            <div className="truncate text-xs font-bold tracking-[0.12em] text-white">
+              SIGNAL HACKERS
+            </div>
+            <div className="truncate text-[10px] font-medium tracking-wider text-emerald-300">
+              CYBERSECURITY AI
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSidebarOpen(false)}
+          aria-label="Close navigation menu"
+          className="rounded-lg p-1.5 text-slate-400 hover:text-white lg:hidden"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <nav className="archer-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.heading}>
+            <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+              {group.heading}
+            </div>
+            <div className="space-y-1">
+              {group.items.map((item) => {
+                const active = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveView(item.id);
+                      setSidebarOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-cyan-500/20 text-cyan-100 ring-1 ring-cyan-400/40'
+                        : 'text-slate-300 hover:bg-cyan-500/10 hover:text-white'
+                    }`}
+                  >
+                    <span className={active ? 'text-emerald-300' : 'text-cyan-400/80'}>
+                      {item.icon}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+
+        <div>
+          <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+            Companion
+          </div>
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                setActivePanel('control');
+                setSidebarOpen(false);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-300 hover:bg-cyan-500/10 hover:text-white whitespace-nowrap"
+            >
+              <Smartphone className="h-4 w-4 text-emerald-400/90" />
+              <span>Phone Control</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActivePanel('chat');
+                setSidebarOpen(false);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-300 hover:bg-cyan-500/10 hover:text-white whitespace-nowrap"
+            >
+              <MessageSquare className="h-4 w-4 text-cyan-400/80" />
+              <span>AI Chat Drawer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActivePanel('settings');
+                setSidebarOpen(false);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-300 hover:bg-cyan-500/10 hover:text-white whitespace-nowrap"
+            >
+              <Settings className="h-4 w-4 text-slate-400" />
+              <span>Settings</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+    </div>
+  );
 
   return (
-    <div className="archer-grid-bg relative min-h-screen w-full overflow-x-hidden text-slate-100">
-      <div className="mx-auto flex min-h-screen max-w-6xl flex-col px-4 pb-6 pt-3 sm:px-6 lg:px-8 lg:py-5">
-        {/* Top Bar */}
-        <header className="flex min-h-[72px] items-center justify-between gap-4 border-b border-cyan-500/20 py-2 sm:min-h-[80px]">
-          <div className="flex items-center gap-3.5 min-w-0">
+    <div className="archer-grid-bg relative flex min-h-screen w-full text-slate-100">
+      {/* Desktop Sidebar */}
+      <aside className="no-print hidden w-64 shrink-0 border-r border-cyan-500/20 lg:sticky lg:top-0 lg:block lg:h-screen">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer Sidebar */}
+      {sidebarOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 flex bg-[#02080c]/75 backdrop-blur-sm lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        >
+          <aside
+            className="h-full w-64 max-w-[82vw] border-r border-cyan-500/25 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Shell */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar (Clean, single-row, low sticky height) */}
+        <header className="no-print sticky top-0 z-30 flex min-h-[64px] items-center justify-between gap-3 border-b border-cyan-500/20 bg-[#030a0f]/90 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open navigation menu"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyan-500/25 text-cyan-200 hover:border-cyan-400/60 lg:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => setLogoModalOpen(true)}
-              aria-label="View Signal Hackers AI logo"
-              className="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-cyan-400/75 bg-[#031018] shadow-[0_0_20px_rgba(34,211,238,0.5)] transition-transform hover:scale-105 sm:h-16 sm:w-16"
+              aria-label="Preview Signal Hackers AI logo"
+              className="relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-cyan-400/70 bg-[#031018] shadow-[0_0_16px_rgba(34,211,238,0.45)] transition-transform hover:scale-105 lg:hidden"
             >
-              <img
-                src={APP_LOGO_IMAGE}
-                alt="Signal Hackers AI Logo"
-                className="h-full w-full object-cover"
-              />
+              <img src={APP_LOGO_IMAGE} alt="Signal Hackers AI Logo" className="h-full w-full object-cover" />
             </button>
-            <div className="min-w-0">
-              <h1 className="truncate text-base font-bold tracking-[0.12em] text-white sm:text-lg whitespace-nowrap">
-                {soul.assistantName.toUpperCase()}
-              </h1>
-            </div>
+
+            <h1 className="truncate text-sm font-bold tracking-[0.1em] text-white sm:text-base whitespace-nowrap">
+              {soul.assistantName.toUpperCase()}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             {battery.supported && battery.level !== null && (
               <div className="hidden items-center gap-1.5 font-mono text-xs tabular-nums text-slate-300 sm:flex">
                 {battery.charging ? (
                   <BatteryCharging className="h-4 w-4 text-emerald-400" />
                 ) : (
-                  <Battery
-                    className={`h-4 w-4 ${battery.level <= 30 ? 'text-amber-400' : 'text-cyan-300'}`}
-                  />
+                  <Battery className={`h-4 w-4 ${battery.level <= 30 ? 'text-amber-400' : 'text-cyan-300'}`} />
                 )}
                 <span>{Math.round(battery.level)}%</span>
               </div>
@@ -902,535 +1173,548 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() =>
+                setSoul((prev) => ({
+                  ...prev,
+                  language: prev.language === 'bengali' ? 'english' : 'bengali',
+                }))
+              }
+              title="Toggle Bengali / English"
+              className="inline-flex h-9 items-center rounded-lg border border-cyan-500/30 bg-[#061822] px-2.5 text-xs font-semibold text-cyan-200 hover:border-cyan-400/60 whitespace-nowrap"
+            >
+              {soul.language === 'bengali' ? 'বাংলা' : 'EN'}
+            </button>
+
+            <button
+              type="button"
               onClick={handleStopButton}
-              className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-xs font-semibold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
-                isLive
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
+                isLive || speechRec.isListening
                   ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
                   : status === 'connecting'
                   ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
-                  : 'border-cyan-500/35 bg-[#071f2c] text-cyan-200 hover:border-cyan-400/60'
+                  : 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
               }`}
             >
-              {isLive ? 'LIVE' : status === 'connecting' ? 'JOINING' : 'GO LIVE'}
+              {isLive
+                ? 'LIVE'
+                : speechRec.isListening
+                ? 'MIC ON'
+                : status === 'connecting'
+                ? 'JOINING'
+                : isStaticFrontendOnly()
+                ? 'VOICE'
+                : 'GO LIVE'}
             </button>
           </div>
         </header>
 
-        {/* Vision & Phone Control Row */}
-        <div className="mt-3.5 grid grid-cols-3 gap-2.5 sm:max-w-xl">
-          <button
-            type="button"
-            onClick={startCamera}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-xs ${
-              mediaMode === 'camera'
-                ? 'border-cyan-300 bg-cyan-500/25 text-white'
-                : 'border-cyan-500/25 bg-[#061822]/90 text-slate-200 hover:border-cyan-400/50'
-            }`}
-          >
-            {mediaMode === 'camera' ? (
-              <VideoOff className="h-4 w-4 shrink-0 text-cyan-300" />
-            ) : (
-              <Camera className="h-4 w-4 shrink-0 text-cyan-300" />
-            )}
-            <span className="truncate">CAMERA</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={startScreenShare}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-xs ${
-              mediaMode === 'screen'
-                ? 'border-amber-300 bg-amber-500/20 text-white'
-                : 'border-cyan-500/25 bg-[#061822]/90 text-slate-200 hover:border-amber-400/50'
-            }`}
-          >
-            <Monitor className="h-4 w-4 shrink-0 text-slate-200" />
-            <span className="truncate">SCREEN</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActivePanel('control')}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-xs ${
-              activePanel === 'control'
-                ? 'border-emerald-300 bg-emerald-500/25 text-white'
-                : 'border-cyan-500/25 bg-[#061822]/90 text-emerald-200 hover:border-emerald-400/60'
-            }`}
-          >
-            <Smartphone className="h-4 w-4 shrink-0 text-emerald-300" />
-            <span className="truncate">
-              PHONE{timers.filter((t) => !t.completed).length > 0 ? ` (${timers.filter((t) => !t.completed).length})` : ''}
-            </span>
-          </button>
-        </div>
-
-        {/* Main Responsive Command Deck */}
-        <main className="mt-4 flex flex-1 flex-col gap-4 lg:grid lg:grid-cols-12 lg:items-start lg:gap-6">
-          {/* LEFT / TOP-CENTER: Transcript + Neural Hub (Video Mobile Flow) */}
-          <div className="flex flex-col gap-4 lg:col-span-7">
-            {/* TRANSCRIPT Panel */}
-            <section className="archer-panel rounded-2xl p-4">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h2 className="text-[11px] font-semibold tracking-[0.16em] text-slate-300">
-                  TRANSCRIPT
-                </h2>
-                <span className="font-mono text-[11px] tracking-wider text-cyan-300/80">
-                  {statusLabel}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-semibold tracking-[0.14em] text-cyan-300/85">
-                    {soul.assistantName.split(' ')[0].toUpperCase()}
-                  </div>
-                  <p className="mt-1 line-clamp-3 text-sm leading-relaxed text-slate-100">
-                    {archerText}
-                  </p>
-                </div>
-                <div className="min-w-0 sm:text-right">
-                  <div className="text-[10px] font-semibold tracking-[0.14em] text-amber-300/90">
-                    YOU
-                  </div>
-                  <p className="mt-1 line-clamp-3 text-sm leading-relaxed text-slate-200">
-                    {userText}
-                  </p>
-                </div>
-              </div>
-            </section>
-
-            {/* NEURAL HUB: 4 Module Cards + Animated Circuit Traces + 3D Particle Globe */}
-            <section className="relative archer-panel overflow-hidden rounded-2xl p-4 sm:p-5">
-              <div className="relative grid grid-cols-[124px_1fr] items-center gap-2 sm:grid-cols-[164px_1fr] sm:gap-4">
-                {/* Connecting SVG Circuit Traces */}
-                <svg
-                  className="pointer-events-none absolute inset-0 h-full w-full"
-                  viewBox="0 0 600 314"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  {moduleNodes.map((node) => {
-                    const startX = 162;
-                    const startY = node.yDesktop;
-                    const endX = 330;
-                    const endY = 157 + (node.yDesktop - 157) * 0.24;
-                    const midX = 250;
-                    const d = `M ${startX} ${startY} C ${midX} ${startY}, ${midX - 18} ${endY}, ${endX} ${endY}`;
-                    return (
-                      <g key={`wire-${node.id}`}>
-                        <path
-                          d={d}
-                          fill="none"
-                          stroke={node.accentStroke}
-                          strokeOpacity={0.28}
-                          strokeWidth="2"
-                        />
-                        <path
-                          d={d}
-                          fill="none"
-                          stroke={node.accentStroke}
-                          strokeOpacity={isLive || status === 'speaking' || status === 'thinking' ? 0.95 : 0.65}
-                          strokeWidth="2"
-                          className="animate-circuit-flow"
-                        />
-                        <circle cx={startX} cy={startY} r="3.5" fill={node.accentStroke} />
-                        <circle cx={endX} cy={endY} r="3.2" fill={node.accentStroke} />
-                      </g>
-                    );
-                  })}
-                </svg>
-
-                {/* Left Stack: 4 Module Cards */}
-                <div className="relative z-10 flex flex-col gap-3">
-                  {moduleNodes.map((node) => {
-                    const active = activePanel === node.id;
-                    return (
-                      <button
-                        key={node.id}
-                        type="button"
-                        onClick={() => setActivePanel(node.id)}
-                        className={`group flex min-h-[52px] w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all sm:gap-3 sm:px-3 ${
-                          active
-                            ? 'border-cyan-300/70 bg-[#0b2a3b]'
-                            : 'border-cyan-500/25 bg-[#051824]/92 hover:border-cyan-400/60 hover:bg-[#082435]'
-                        }`}
-                      >
-                        <span
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${node.accentBox}`}
-                        >
-                          {node.icon}
-                        </span>
-                        <span className="truncate text-[11px] font-semibold tracking-[0.12em] text-slate-100 sm:text-xs">
-                          {node.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Right: 3D Particle Globe + Primary Voice Controls */}
-                <div className="relative z-10 flex flex-col items-center justify-center">
-                  <div className="relative h-[228px] w-full max-w-[300px] sm:h-[268px] sm:max-w-[340px]">
-                    <ParticleGlobe status={status} audioLevelRef={audioLevelRef} />
-                  </div>
-
-                  {/* Primary Action Buttons right below Globe */}
-                  <div className="mt-1 flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleStopButton}
-                      className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border px-5 text-xs font-bold tracking-[0.12em] transition-all whitespace-nowrap ${
-                        isLive || status === 'speaking'
-                          ? 'border-rose-400/70 bg-rose-600/90 text-white shadow-[0_0_20px_rgba(244,63,94,0.35)] hover:bg-rose-500'
-                          : status === 'connecting'
-                          ? 'border-cyan-400/60 bg-cyan-600/30 text-cyan-100'
-                          : 'border-emerald-400/60 bg-emerald-500/90 text-slate-950 shadow-[0_0_20px_rgba(16,185,129,0.32)] hover:bg-emerald-400'
-                      }`}
-                    >
-                      {status === 'connecting' ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>CONNECTING</span>
-                        </>
-                      ) : isLive || status === 'speaking' ? (
-                        <>
-                          <Square className="h-3 w-3 fill-current" />
-                          <span>STOP AI</span>
-                        </>
-                      ) : (
-                        <>
-                          <Mic className="h-3.5 w-3.5" />
-                          <span>START AI</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => (isLive ? toggleMute() : startLive())}
-                      aria-label={isLive ? (isMuted ? 'Unmute microphone' : 'Mute microphone') : 'Start voice microphone'}
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                        isLive && isMuted
-                          ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
-                          : isLive
-                          ? 'border-cyan-300/70 bg-cyan-500/25 text-cyan-100'
-                          : 'border-cyan-500/35 bg-[#07202e] text-cyan-200 hover:border-cyan-300'
-                      }`}
-                    >
-                      {isLive && isMuted ? (
-                        <MicOff className="h-4 w-4" />
-                      ) : (
-                        <Mic className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Quick Inline Ask Bar */}
-              <form
-                onSubmit={handleQuickSubmit}
-                className="relative z-10 mt-4 flex items-center gap-2 border-t border-cyan-500/15 pt-3.5"
-              >
-                <input
-                  type="text"
-                  value={quickInput}
-                  onChange={(e) => setQuickInput(e.target.value)}
-                  placeholder="Ask in Bengali, Banglish, or English…"
-                  className="flex-1 rounded-xl border border-cyan-500/25 bg-[#030e15]/95 px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-                />
+        {/* Active Module Workspace */}
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 lg:px-8">
+          {activeView === 'overview' && (
+            <div className="space-y-6">
+              {/* Vision & Phone Quick Controls */}
+              <div className="grid grid-cols-3 gap-2.5 sm:max-w-lg">
                 <button
-                  type="submit"
-                  disabled={!quickInput.trim() || isSending}
-                  aria-label="Send prompt"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors"
+                  type="button"
+                  onClick={startCamera}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-xs ${
+                    mediaMode === 'camera'
+                      ? 'border-cyan-300 bg-cyan-500/25 text-white'
+                      : 'border-cyan-500/25 bg-[#061822]/90 text-slate-200 hover:border-cyan-400/50'
+                  }`}
                 >
-                  {isSending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                  {mediaMode === 'camera' ? (
+                    <VideoOff className="h-4 w-4 shrink-0 text-cyan-300" />
                   ) : (
-                    <Send className="h-4 w-4" />
+                    <Camera className="h-4 w-4 shrink-0 text-cyan-300" />
                   )}
+                  <span className="truncate">CAMERA</span>
                 </button>
-              </form>
-            </section>
-          </div>
-
-          {/* RIGHT / BOTTOM: Headlines, Tasks & Live Media Preview */}
-          <div className="flex flex-col gap-4 lg:col-span-5">
-            {/* Live Camera or Screen Share Preview */}
-            {mediaMode !== 'none' && (
-              <section className="archer-panel overflow-hidden rounded-2xl">
-                <div className="flex items-center justify-between border-b border-cyan-500/20 px-4 py-2.5">
-                  <div className="text-xs font-semibold tracking-wider text-cyan-200">
-                    {mediaMode === 'camera' ? 'LIVE CAMERA FEED' : 'SHARED SCREEN'}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={stopMedia}
-                    aria-label="Stop video feed"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="relative bg-black">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="h-48 w-full object-cover sm:h-56"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-                  <span className="text-xs text-slate-400">
-                    {isLive
-                      ? 'Streaming to Live voice session'
-                      : 'Tap Ask to inspect this frame'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isSending}
-                    onClick={() =>
-                      sendChatMessage(
-                        mediaMode === 'camera'
-                          ? 'আমার ক্যামেরায় কী দেখা যাচ্ছে সংক্ষেপে বলো।'
-                          : 'আমার স্ক্রিনে কী দেখা যাচ্ছে সংক্ষেপে বলো।',
-                        true
-                      )
-                    }
-                    className="rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    Ask About View
-                  </button>
-                </div>
-              </section>
-            )}
-
-            {/* Active Timer Strip */}
-            {timers.some((t) => !t.completed) && (
-              <section className="flex items-center justify-between gap-3 rounded-2xl border border-cyan-400/40 bg-[#07202b]/90 px-4 py-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Clock className="h-4 w-4 shrink-0 text-amber-300" />
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-medium text-white">
-                      {timers.find((t) => !t.completed)?.label}
-                    </div>
-                    <div className="font-mono text-sm font-semibold tabular-nums text-amber-300">
-                      {(() => {
-                        const t = timers.find((x) => !x.completed);
-                        if (!t) return '00:00';
-                        const rem = Math.max(0, Math.ceil((t.endsAt - nowMs) / 1000));
-                        return `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
-                      })()}
-                    </div>
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  onClick={startScreenShare}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-xs ${
+                    mediaMode === 'screen'
+                      ? 'border-amber-300 bg-amber-500/20 text-white'
+                      : 'border-cyan-500/25 bg-[#061822]/90 text-slate-200 hover:border-amber-400/50'
+                  }`}
+                >
+                  <Monitor className="h-4 w-4 shrink-0 text-slate-200" />
+                  <span className="truncate">SCREEN</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setActivePanel('control')}
-                  className="rounded-lg border border-cyan-400/35 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/15 whitespace-nowrap"
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-semibold tracking-wider transition-colors whitespace-nowrap sm:text-xs ${
+                    activePanel === 'control'
+                      ? 'border-emerald-300 bg-emerald-500/25 text-white'
+                      : 'border-cyan-500/25 bg-[#061822]/90 text-emerald-200 hover:border-emerald-400/60'
+                  }`}
                 >
-                  Manage
+                  <Smartphone className="h-4 w-4 shrink-0 text-emerald-300" />
+                  <span className="truncate">
+                    PHONE{timers.filter((t) => !t.completed).length > 0 ? ` (${timers.filter((t) => !t.completed).length})` : ''}
+                  </span>
                 </button>
-              </section>
-            )}
+              </div>
 
-            {/* Quick Launch Phone Action / Deep Link Card */}
-            {quickLaunchCard && (
-              <section className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-[#1a1506]/90 px-4 py-3 shadow-lg">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold tracking-wider text-amber-300">
-                    {quickLaunchCard.kind === 'call'
-                      ? 'PHONE CALL READY'
-                      : quickLaunchCard.kind === 'sms'
-                      ? 'SMS DRAFT READY'
-                      : quickLaunchCard.kind === 'whatsapp'
-                      ? 'WHATSAPP READY'
-                      : quickLaunchCard.kind === 'email'
-                      ? 'EMAIL DRAFT READY'
-                      : quickLaunchCard.kind === 'maps'
-                      ? 'MAPS READY'
-                      : 'QUICK LAUNCH'}
-                  </div>
-                  <div className="truncate text-sm font-medium text-white">
-                    {quickLaunchCard.name}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {quickLaunchCard.nativeUrl &&
-                    quickLaunchCard.nativeUrl !== quickLaunchCard.url &&
-                    !quickLaunchCard.url.startsWith('tel:') &&
-                    !quickLaunchCard.url.startsWith('sms:') &&
-                    !quickLaunchCard.url.startsWith('mailto:') && (
-                      <a
-                        href={quickLaunchCard.nativeUrl}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300/40 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 whitespace-nowrap"
+              {/* Neural Hub + Live Overview */}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+                <div className="flex flex-col gap-4 lg:col-span-7">
+                  {/* Transcript */}
+                  <section className="archer-panel rounded-2xl p-4">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <h2 className="text-[11px] font-semibold tracking-[0.16em] text-slate-300">
+                        TRANSCRIPT
+                      </h2>
+                      <span className="font-mono text-[11px] tracking-wider text-emerald-300">
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-semibold tracking-[0.14em] text-cyan-300">
+                          {soul.assistantName.split(' ')[0].toUpperCase()}
+                        </div>
+                        <p className="mt-1 line-clamp-3 text-sm leading-relaxed text-slate-100">
+                          {archerText}
+                        </p>
+                      </div>
+                      <div className="min-w-0 sm:text-right">
+                        <div className="text-[10px] font-semibold tracking-[0.14em] text-emerald-300">
+                          YOU
+                        </div>
+                        <p className="mt-1 line-clamp-3 text-sm leading-relaxed text-slate-200">
+                          {userText}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Neural Hub (preserved visual centerpiece!) */}
+                  <section className="archer-panel relative overflow-hidden rounded-2xl p-4 sm:p-5">
+                    <div className="relative grid grid-cols-[120px_1fr] items-center gap-2 sm:grid-cols-[164px_1fr] sm:gap-4">
+                      <svg
+                        className="pointer-events-none absolute inset-0 h-full w-full"
+                        viewBox="0 0 600 314"
+                        preserveAspectRatio="none"
+                        aria-hidden="true"
                       >
-                        App
-                      </a>
-                    )}
-                  <a
-                    href={quickLaunchCard.url}
-                    target={quickLaunchCard.url.startsWith('http') ? '_blank' : undefined}
-                    rel={quickLaunchCard.url.startsWith('http') ? 'noopener noreferrer' : undefined}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 transition-colors whitespace-nowrap"
-                  >
-                    Open
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setQuickLaunchCard(null)}
-                    aria-label="Dismiss launch card"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-white"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </section>
-            )}
+                        {moduleNodes.map((node) => {
+                          const startX = 162;
+                          const startY = node.yDesktop;
+                          const endX = 330;
+                          const endY = 157 + (node.yDesktop - 157) * 0.24;
+                          const midX = 250;
+                          const d = `M ${startX} ${startY} C ${midX} ${startY}, ${midX - 18} ${endY}, ${endX} ${endY}`;
+                          return (
+                            <g key={`wire-${node.id}`}>
+                              <path d={d} fill="none" stroke={node.accentStroke} strokeOpacity={0.28} strokeWidth="2" />
+                              <path
+                                d={d}
+                                fill="none"
+                                stroke={node.accentStroke}
+                                strokeOpacity={isLive || speechRec.isListening || status === 'speaking' || status === 'thinking' ? 0.95 : 0.65}
+                                strokeWidth="2"
+                                className="animate-circuit-flow"
+                              />
+                              <circle cx={startX} cy={startY} r="3.5" fill={node.accentStroke} />
+                              <circle cx={endX} cy={endY} r="3.2" fill={node.accentStroke} />
+                            </g>
+                          );
+                        })}
+                      </svg>
 
-            {/* Bottom 2-Column Dashboard Cards (matching video) */}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-1 lg:gap-4">
-              {/* TODAY HEADLINES */}
-              <section className="archer-panel flex min-h-[168px] flex-col rounded-2xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-[11px] font-semibold tracking-[0.14em] text-slate-200">
-                    TODAY HEADLINES
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setActivePanel('headlines')}
-                    aria-label="Open headlines panel"
-                    className="flex h-7 w-7 items-center justify-center rounded-md border border-cyan-500/25 text-cyan-300 hover:border-cyan-400/60 transition-colors"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                      <div className="relative z-10 flex flex-col gap-3">
+                        {moduleNodes.map((node) => (
+                          <button
+                            key={node.id}
+                            type="button"
+                            onClick={() => setActivePanel(node.id)}
+                            className={`flex min-h-[50px] w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors sm:gap-3 sm:px-3 ${
+                              activePanel === node.id
+                                ? 'border-cyan-300/70 bg-[#0b2a3b]'
+                                : 'border-cyan-500/25 bg-[#051824]/92 hover:border-cyan-400/60 hover:bg-[#082435]'
+                            }`}
+                          >
+                            <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${node.accentBox}`}>
+                              {node.icon}
+                            </span>
+                            <span className="truncate text-[11px] font-semibold tracking-[0.12em] text-slate-100 sm:text-xs">
+                              {node.label}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
 
-                {latestHeadlines.length === 0 ? (
-                  <div className="flex flex-1 flex-col items-start justify-between gap-3 pt-4">
-                    <p className="text-xs text-slate-400">No headlines yet</p>
-                    <button
-                      type="button"
-                      disabled={isResearching}
-                      onClick={() => runResearch('Latest AI news today')}
-                      className="rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 transition-colors"
-                    >
-                      {isResearching ? 'Searching…' : 'Fetch AI News'}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="mt-3 flex flex-1 flex-col justify-between gap-2">
-                    <ul className="space-y-2">
-                      {latestHeadlines.slice(0, 3).map((src, idx) => (
-                        <li key={`${src.url}-${idx}`}>
+                      <div className="relative z-10 flex flex-col items-center justify-center">
+                        <div className="relative h-[220px] w-full max-w-[290px] sm:h-[256px] sm:max-w-[330px]">
+                          <ParticleGlobe status={speechRec.isListening ? 'listening' : status} audioLevelRef={audioLevelRef} />
+                        </div>
+
+                        <div className="mt-1 flex items-center gap-2.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              setActiveResearch(researchHistory[0]);
-                              setResearchMinimized(false);
-                            }}
-                            className="line-clamp-1 w-full text-left text-xs text-cyan-100 hover:text-emerald-300 transition-colors"
+                            onClick={handleStopButton}
+                            className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-full border px-5 text-xs font-bold tracking-[0.12em] transition-colors whitespace-nowrap ${
+                              isLive || status === 'speaking' || speechRec.isListening
+                                ? 'border-rose-400/70 bg-rose-600/90 text-white hover:bg-rose-500'
+                                : status === 'connecting'
+                                ? 'border-cyan-400/60 bg-cyan-600/30 text-cyan-100'
+                                : 'border-emerald-400/60 bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+                            }`}
                           >
-                            {src.title}
+                            {status === 'connecting' ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                <span>CONNECTING</span>
+                              </>
+                            ) : isLive || status === 'speaking' || speechRec.isListening ? (
+                              <>
+                                <Square className="h-3 w-3 fill-current" />
+                                <span>STOP</span>
+                              </>
+                            ) : (
+                              <>
+                                <Mic className="h-3.5 w-3.5" />
+                                <span>START AI</span>
+                              </>
+                            )}
                           </button>
-                        </li>
-                      ))}
-                    </ul>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveResearch(researchHistory[0]);
-                        setResearchMinimized(false);
-                      }}
-                      className="mt-1 self-start text-[11px] font-medium text-emerald-300 hover:underline"
-                    >
-                      +{latestHeadlines.length} sources · Open research
-                    </button>
-                  </div>
-                )}
-              </section>
 
-              {/* TODAY TASKS */}
-              <section className="archer-panel flex min-h-[168px] flex-col rounded-2xl p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <h2 className="truncate text-[11px] font-semibold tracking-[0.14em] text-slate-200">
-                      TODAY TASKS
-                    </h2>
-                    {tasks.length > 0 && (
-                      <span className="font-mono text-[10px] tabular-nums text-amber-300 shrink-0">
-                        {remainingTasks} left
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActivePanel('tasks')}
-                    aria-label="Open tasks panel"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-cyan-500/25 text-cyan-300 hover:border-cyan-400/60 transition-colors"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
+                          <button
+                            type="button"
+                            onClick={() => (isLive ? toggleMute() : speechRec.toggleListening())}
+                            aria-label="Toggle voice command microphone"
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                              (isLive && isMuted)
+                                ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                                : speechRec.isListening || isLive
+                                ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-100'
+                                : 'border-cyan-500/35 bg-[#07202e] text-cyan-200 hover:border-cyan-300'
+                            }`}
+                          >
+                            {isLive && isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Quick Cyber Ask Bar with Voice Mic */}
+                    <form
+                      onSubmit={handleQuickSubmit}
+                      className="relative z-10 mt-4 flex items-center gap-2 border-t border-cyan-500/15 pt-3.5"
+                    >
+                      <input
+                        type="text"
+                        value={quickInput}
+                        onChange={(e) => setQuickInput(e.target.value)}
+                        placeholder={
+                          soul.language === 'bengali'
+                            ? 'বাংলা বা English-এ প্রশ্ন করুন (যেমন: XSS কী? Open Linux Lab)…'
+                            : 'Ask cybersecurity question or command (e.g., What is XSS?, Open CTF Lab)…'
+                        }
+                        className="flex-1 rounded-xl border border-cyan-500/25 bg-[#030e15]/95 px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => speechRec.toggleListening()}
+                        aria-label="Speak command"
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                          speechRec.isListening
+                            ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                            : 'border-cyan-500/25 bg-[#061822] text-cyan-200 hover:border-cyan-400/60'
+                        }`}
+                      >
+                        <Mic className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={!quickInput.trim() || isSending}
+                        aria-label="Send prompt"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors"
+                      >
+                        {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                      </button>
+                    </form>
+                  </section>
                 </div>
 
-                {/* Task Progress Bar */}
-                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800/90">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300"
-                    style={{ width: `${taskProgress}%` }}
-                  />
-                </div>
+                {/* Right Column: Live Media, Timers, Quick Launch, News & Tasks */}
+                <div className="flex flex-col gap-4 lg:col-span-5">
+                  {mediaMode !== 'none' && (
+                    <section className="archer-panel overflow-hidden rounded-2xl">
+                      <div className="flex items-center justify-between border-b border-cyan-500/20 px-4 py-2.5">
+                        <span className="text-xs font-semibold tracking-wider text-cyan-200">
+                          {mediaMode === 'camera' ? 'LIVE CAMERA FEED' : 'SHARED SCREEN'}
+                        </span>
+                        <button type="button" onClick={stopMedia} aria-label="Stop video feed" className="rounded-lg p-1 text-slate-300 hover:text-rose-200">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <video ref={videoRef} autoPlay playsInline muted className="h-48 w-full bg-black object-cover" />
+                    </section>
+                  )}
 
-                {tasks.length === 0 ? (
-                  <div className="flex flex-1 flex-col items-start justify-between gap-3 pt-4">
-                    <p className="text-xs text-slate-400">Nothing saved yet</p>
-                    <button
-                      type="button"
-                      onClick={() => setActivePanel('tasks')}
-                      className="rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition-colors"
-                    >
-                      Add Task
+                  {timers.some((t) => !t.completed) && (
+                    <section className="flex items-center justify-between gap-3 rounded-2xl border border-cyan-400/40 bg-[#07202b]/90 px-4 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Clock className="h-4 w-4 shrink-0 text-amber-300" />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-white">
+                            {timers.find((t) => !t.completed)?.label}
+                          </div>
+                          <div className="font-mono text-sm font-semibold tabular-nums text-amber-300">
+                            {(() => {
+                              const t = timers.find((x) => !x.completed);
+                              if (!t) return '00:00';
+                              const rem = Math.max(0, Math.ceil((t.endsAt - nowMs) / 1000));
+                              return `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
+                            })()}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActivePanel('control')}
+                        className="rounded-lg border border-cyan-400/35 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/15"
+                      >
+                        Manage
+                      </button>
+                    </section>
+                  )}
+
+                  {quickLaunchCard && (
+                    <section className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-[#1a1506]/90 px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                          {quickLaunchCard.kind || 'Quick launch'}
+                        </div>
+                        <div className="truncate text-sm font-medium text-white">{quickLaunchCard.name}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <a
+                          href={quickLaunchCard.url}
+                          target={quickLaunchCard.url.startsWith('http') ? '_blank' : undefined}
+                          rel={quickLaunchCard.url.startsWith('http') ? 'noopener noreferrer' : undefined}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+                        >
+                          Open
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                        <button type="button" onClick={() => setQuickLaunchCard(null)} aria-label="Dismiss" className="p-1 text-slate-400 hover:text-white">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Real local workspace progress summary */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <button type="button" onClick={() => setActiveView('reports')} className="archer-panel rounded-2xl p-4 text-left hover:border-cyan-400/50 transition-colors">
+                      <div className="text-xs text-slate-400">Saved Reports</div>
+                      <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-cyan-300">{reports.length}</div>
+                    </button>
+                    <button type="button" onClick={() => setActiveView('ctf')} className="archer-panel rounded-2xl p-4 text-left hover:border-emerald-400/50 transition-colors">
+                      <div className="text-xs text-slate-400">CTF Solved</div>
+                      <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-300">{ctfSolved.length} / 6</div>
+                    </button>
+                    <button type="button" onClick={() => setActiveView('linux')} className="archer-panel rounded-2xl p-4 text-left hover:border-cyan-400/50 transition-colors">
+                      <div className="text-xs text-slate-400">Linux Exercises</div>
+                      <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-white">{linuxDone.length} / 6</div>
+                    </button>
+                    <button type="button" onClick={() => setActiveView('network')} className="archer-panel rounded-2xl p-4 text-left hover:border-emerald-400/50 transition-colors">
+                      <div className="text-xs text-slate-400">Tracked Devices</div>
+                      <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-300">{networkDevices.length}</div>
                     </button>
                   </div>
-                ) : (
-                  <ul className="mt-3 space-y-2">
-                    {tasks.slice(0, 4).map((task) => (
-                      <li key={task.id}>
+
+                  {/* Today Headlines */}
+                  <section className="archer-panel flex flex-col rounded-2xl p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-[11px] font-semibold tracking-[0.14em] text-slate-200">
+                        SECURITY &amp; HEADLINES
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('news')}
+                        aria-label="Open security news"
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-cyan-500/25 text-cyan-300 hover:border-cyan-400/60"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {latestHeadlines.length === 0 ? (
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <p className="text-xs text-slate-400">Open CVE search &amp; advisories</p>
                         <button
                           type="button"
-                          onClick={() => toggleTask(task.id)}
-                          className="flex w-full items-center gap-2 text-left"
+                          onClick={() => setActiveView('news')}
+                          className="rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 whitespace-nowrap"
                         >
-                          <span
-                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                              task.completed
-                                ? 'border-emerald-400 bg-emerald-400 text-slate-950'
-                                : 'border-cyan-400/60'
-                            }`}
-                          >
-                            {task.completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                          </span>
-                          <span
-                            className={`truncate text-xs ${
-                              task.completed ? 'text-slate-400 line-through' : 'text-slate-100'
-                            }`}
-                          >
-                            {task.title}
-                          </span>
+                          Open News
                         </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                      </div>
+                    ) : (
+                      <ul className="mt-2.5 space-y-1.5">
+                        {latestHeadlines.slice(0, 3).map((src, idx) => (
+                          <li key={idx}>
+                            <button
+                              type="button"
+                              onClick={() => { setActiveResearch(researchHistory[0]); setResearchMinimized(false); }}
+                              className="line-clamp-1 text-left text-xs text-cyan-100 hover:text-emerald-300"
+                            >
+                              {src.title}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  {/* Today Tasks */}
+                  <section className="archer-panel flex flex-col rounded-2xl p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[11px] font-semibold tracking-[0.14em] text-slate-200">
+                          TODAY TASKS
+                        </h2>
+                        {tasks.length > 0 && (
+                          <span className="font-mono text-[10px] tabular-nums text-amber-300">
+                            {remainingTasks} left
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActivePanel('tasks')}
+                        aria-label="Open tasks panel"
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-cyan-500/25 text-cyan-300 hover:border-cyan-400/60"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800/90">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300"
+                        style={{ width: `${taskProgress}%` }}
+                      />
+                    </div>
+                    {tasks.length === 0 ? (
+                      <div className="mt-3 flex items-center justify-between">
+                        <p className="text-xs text-slate-400">Nothing saved yet</p>
+                        <button
+                          type="button"
+                          onClick={() => setActivePanel('tasks')}
+                          className="rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                        >
+                          Add Task
+                        </button>
+                      </div>
+                    ) : (
+                      <ul className="mt-3 space-y-2">
+                        {tasks.slice(0, 3).map((task) => (
+                          <li key={task.id}>
+                            <button type="button" onClick={() => toggleTask(task.id)} className="flex w-full items-center gap-2 text-left">
+                              <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${task.completed ? 'border-emerald-400 bg-emerald-400 text-slate-950' : 'border-cyan-400/60'}`}>
+                                {task.completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                              </span>
+                              <span className={`truncate text-xs ${task.completed ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
+                                {task.title}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                </div>
+              </div>
+
+              {/* All Cybersecurity Modules Quick Grid */}
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold tracking-wider text-white">
+                    CYBERSECURITY MODULES
+                  </h2>
+                  <span className="text-xs text-slate-400">
+                    Authorized testing &amp; defensive learning only
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  {quickModules.map((mod) => (
+                    <button
+                      key={mod.id}
+                      type="button"
+                      onClick={() => setActiveView(mod.id)}
+                      className="archer-panel flex flex-col items-start rounded-2xl p-4 text-left hover:border-emerald-400/55 transition-colors"
+                    >
+                      <span className="text-cyan-300">{mod.icon}</span>
+                      <span className="mt-2.5 text-sm font-semibold text-white">{mod.label}</span>
+                      <span className="mt-0.5 text-xs text-slate-400">{mod.shortDesc}</span>
+                    </button>
+                  ))}
+                </div>
               </section>
             </div>
-          </div>
+          )}
+
+          {activeView === 'website' && <WebsiteSecurityView onSaveReport={saveReport} onNotify={showToast} />}
+          {activeView === 'ip' && <IpIntelView onSaveReport={saveReport} onNotify={showToast} />}
+          {activeView === 'code' && <CodeScannerView onSaveReport={saveReport} onNotify={showToast} />}
+          {activeView === 'network' && (
+            <NetworkSecurityView
+              devices={networkDevices}
+              onAddDevice={addNetworkDevice}
+              onUpdateTrust={updateDeviceTrust}
+              onDeleteDevice={deleteNetworkDevice}
+              reportsCount={reports.length}
+              onSaveReport={saveReport}
+              onNotify={showToast}
+            />
+          )}
+          {activeView === 'phishing' && <PhishingDetectorView onSaveReport={saveReport} onNotify={showToast} />}
+          {activeView === 'malware' && <MalwareEduView onSaveReport={saveReport} onNotify={showToast} />}
+          {activeView === 'linux' && (
+            <LinuxLabView
+              completedExercises={linuxDone}
+              onCompleteExercise={(id) =>
+                setLinuxDone((prev) => (prev.includes(id) ? prev : [...prev, id]))
+              }
+            />
+          )}
+          {activeView === 'ctf' && (
+            <CtfLabView
+              solvedIds={ctfSolved}
+              onSolve={(id) => setCtfSolved((prev) => (prev.includes(id) ? prev : [...prev, id]))}
+              onNotify={showToast}
+            />
+          )}
+          {activeView === 'news' && <SecurityNewsView onRunAiNews={runResearch} isResearching={isResearching} />}
+          {activeView === 'reports' && (
+            <ReportCenterView
+              reports={reports}
+              onDeleteReport={(id) => setReports((prev) => prev.filter((r) => r.id !== id))}
+              onClearAll={() =>
+                setConfirmation({
+                  title: 'Clear All Security Reports',
+                  description: 'Remove all saved reports from this browser?',
+                  confirmLabel: 'Clear Reports',
+                  tone: 'danger',
+                  onConfirm: () => {
+                    setReports([]);
+                    showToast('All reports cleared.', 'info');
+                  },
+                })
+              }
+              onNotify={showToast}
+            />
+          )}
         </main>
       </div>
 
-      {/* Module Drawers (Memory, Chat, Soul, Settings, Tasks, Headlines) */}
+      {/* Existing Companion Drawers */}
       <ModulePanels
         activePanel={activePanel}
         onClose={() => setActivePanel('none')}
@@ -1460,7 +1744,6 @@ export default function App() {
         onResetAll={handleResetAll}
       />
 
-      {/* Phone Control Hub (Deep-Links, Timers & Android APK Blueprint) */}
       <PhoneControlPanel
         open={activePanel === 'control'}
         onClose={() => setActivePanel('none')}
@@ -1473,21 +1756,19 @@ export default function App() {
         onRunQuickCommand={(prompt) => sendChatMessage(prompt)}
       />
 
-      {/* Deep Research Results Overlay / Minimized Bar */}
       <DeepResearchOverlay
         research={activeResearch}
         minimized={researchMinimized}
         onMinimize={() => setResearchMinimized(true)}
         onRestore={() => setResearchMinimized(false)}
-        onClose={() => {
-          setActiveResearch(null);
-          setResearchMinimized(false);
-        }}
+        onClose={() => { setActiveResearch(null); setResearchMinimized(false); }}
         onSearchAgain={runResearch}
         isSearching={isResearching}
       />
 
-      {/* Animated Brand Logo Preview Modal */}
+      <ConfirmActionModal confirmation={confirmation} onCancel={() => setConfirmation(null)} />
+
+      {/* Brand Logo Modal */}
       {logoModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#02080c]/85 p-4 backdrop-blur-md"
@@ -1497,40 +1778,27 @@ export default function App() {
           aria-label="Signal Hackers AI Logo"
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-cyan-400/50 bg-[#030d15] shadow-[0_0_40px_rgba(34,211,238,0.28)]"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-cyan-400/50 bg-[#030d15]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-cyan-500/20 px-4 py-3">
               <span className="text-xs font-bold tracking-[0.14em] text-cyan-200">
                 {soul.assistantName.toUpperCase()}
               </span>
-              <button
-                type="button"
-                onClick={() => setLogoModalOpen(false)}
-                aria-label="Close logo preview"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:text-white"
-              >
+              <button type="button" onClick={() => setLogoModalOpen(false)} aria-label="Close logo preview" className="p-1 text-slate-300 hover:text-white">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="aspect-square w-full bg-black">
-              <img
-                src={APP_LOGO_IMAGE}
-                alt="Signal Hackers AI Logo"
-                className="h-full w-full object-cover"
-              />
+              <img src={APP_LOGO_IMAGE} alt="Signal Hackers AI Logo" className="h-full w-full object-cover" />
             </div>
           </div>
         </div>
       )}
 
-      {/* Toast Feedback */}
+      {/* Toast */}
       {toast && (
-        <div
-          className="fixed left-1/2 top-4 z-50 -translate-x-1/2 px-4"
-          role="status"
-          aria-live="polite"
-        >
+        <div className="no-print fixed left-1/2 top-4 z-50 -translate-x-1/2 px-4" role="status" aria-live="polite">
           <div
             className={`rounded-xl border px-4 py-2 text-xs font-medium shadow-xl backdrop-blur-md ${
               toast.tone === 'error'

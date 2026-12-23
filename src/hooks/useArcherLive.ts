@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  apiUrl,
+  buildWsUrl,
+  isStaticFrontendOnly,
+  markBackendUnavailable,
+  readJsonSafe,
+} from '../config/api';
 import type {
   AssistantStatus,
   BatteryInfo,
@@ -47,6 +54,7 @@ interface UseArcherLiveOptions {
   onAssistantTranscript: (text: string, isFinal?: boolean) => void;
   onAction: (action: ClientToolAction) => void;
   onError: (msg: string) => void;
+  onNotice?: (msg: string) => void;
 }
 
 export function useArcherLive({
@@ -58,6 +66,7 @@ export function useArcherLive({
   onAssistantTranscript,
   onAction,
   onError,
+  onNotice,
 }: UseArcherLiveOptions) {
   const [status, setStatus] = useState<AssistantStatus>('idle');
   const [isLive, setIsLive] = useState(false);
@@ -84,6 +93,8 @@ export function useArcherLive({
   const onUserTranscriptRef = useRef(onUserTranscript);
   const onAssistantTranscriptRef = useRef(onAssistantTranscript);
   const onErrorRef = useRef(onError);
+  const onNoticeRef = useRef(onNotice);
+  const synthTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     soulRef.current = soul;
@@ -109,6 +120,9 @@ export function useArcherLive({
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+  useEffect(() => {
+    onNoticeRef.current = onNotice;
+  }, [onNotice]);
 
   const stopOutputAudio = useCallback(() => {
     for (const src of activeSourcesRef.current) {
@@ -125,6 +139,17 @@ export function useArcherLive({
     if (ttsAudioRef.current) {
       ttsAudioRef.current.pause();
       ttsAudioRef.current = null;
+    }
+    if (synthTimerRef.current) {
+      window.clearInterval(synthTimerRef.current);
+      synthTimerRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -223,6 +248,15 @@ export function useArcherLive({
       return;
     }
 
+    if (isStaticFrontendOnly()) {
+      const notify = onNoticeRef.current ?? onErrorRef.current;
+      notify(
+        'Live voice is unavailable in standalone mode. Use the prompt bar, Phone Control Hub, Tasks, Memory, Timers, or Camera.'
+      );
+      setStatus('idle');
+      return;
+    }
+
     stopOutputAudio();
     setStatus('connecting');
 
@@ -236,8 +270,7 @@ export function useArcherLive({
       });
       micStreamRef.current = micStream;
 
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/api/live`);
+      const ws = new WebSocket(buildWsUrl('/api/live'));
       wsRef.current = ws;
 
       const outputCtx = new AudioContext({ sampleRate: 24000 });
@@ -368,6 +401,39 @@ export function useArcherLive({
     }
   }, []);
 
+  const speakWithBrowserFallback = useCallback((text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      audioLevelRef.current = 0;
+      setStatus(wsRef.current?.readyState === WebSocket.OPEN ? 'listening' : 'idle');
+      return;
+    }
+    try {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = soulRef.current.language === 'bengali' ? 'bn-BD' : 'en-US';
+      utterance.onstart = () => {
+        if (synthTimerRef.current) window.clearInterval(synthTimerRef.current);
+        synthTimerRef.current = window.setInterval(() => {
+          audioLevelRef.current = 0.25 + Math.random() * 0.4;
+        }, 110);
+      };
+      const done = () => {
+        if (synthTimerRef.current) {
+          window.clearInterval(synthTimerRef.current);
+          synthTimerRef.current = null;
+        }
+        audioLevelRef.current = 0;
+        setStatus(wsRef.current?.readyState === WebSocket.OPEN ? 'listening' : 'idle');
+      };
+      utterance.onend = done;
+      utterance.onerror = done;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      audioLevelRef.current = 0;
+      setStatus(wsRef.current?.readyState === WebSocket.OPEN ? 'listening' : 'idle');
+    }
+  }, []);
+
   const speakWithTts = useCallback(
     async (text: string) => {
       if (!text.trim()) return;
@@ -375,7 +441,11 @@ export function useArcherLive({
       setStatus('speaking');
 
       try {
-        const res = await fetch('/api/tts', {
+        if (isStaticFrontendOnly()) {
+          speakWithBrowserFallback(text);
+          return;
+        }
+        const res = await fetch(apiUrl('/api/tts'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -384,9 +454,10 @@ export function useArcherLive({
             language: soulRef.current.language,
           }),
         });
-        const data = (await res.json()) as { audio?: string; mimeType?: string; error?: string };
-        if (!res.ok || !data.audio) {
-          setStatus(isLive ? 'listening' : 'idle');
+        const parsed = await readJsonSafe<{ audio?: string; mimeType?: string; error?: string }>(res);
+        const data = parsed.data;
+        if (parsed.unavailable || !res.ok || !data?.audio) {
+          speakWithBrowserFallback(text);
           return;
         }
 
@@ -409,11 +480,11 @@ export function useArcherLive({
         audio.onerror = cleanup;
         await audio.play();
       } catch {
-        audioLevelRef.current = 0;
-        setStatus(wsRef.current?.readyState === WebSocket.OPEN ? 'listening' : 'idle');
+        markBackendUnavailable();
+        speakWithBrowserFallback(text);
       }
     },
-    [isLive, stopOutputAudio]
+    [speakWithBrowserFallback, stopOutputAudio]
   );
 
   useEffect(() => {

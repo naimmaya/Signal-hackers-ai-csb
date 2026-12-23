@@ -8,6 +8,19 @@ export type PanelType =
   | 'tasks'
   | 'control';
 
+export type AppView =
+  | 'overview'
+  | 'website'
+  | 'ip'
+  | 'code'
+  | 'network'
+  | 'phishing'
+  | 'malware'
+  | 'linux'
+  | 'ctf'
+  | 'news'
+  | 'reports';
+
 export type AssistantStatus =
   | 'idle'
   | 'connecting'
@@ -126,6 +139,7 @@ export interface ClientToolAction {
     | 'complete_task'
     | 'save_memory'
     | 'open_panel'
+    | 'open_view'
     | 'open_camera'
     | 'open_screen'
     | 'open_website_link'
@@ -136,6 +150,62 @@ export interface ClientToolAction {
   payload: Record<string, unknown>;
 }
 
+export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export interface SecurityFinding {
+  id: string;
+  title: string;
+  severity: FindingSeverity;
+  description: string;
+  recommendation: string;
+  line?: number;
+  evidence?: string;
+  fixSnippet?: string;
+}
+
+export type ReportModule =
+  | 'website'
+  | 'ip'
+  | 'code'
+  | 'network'
+  | 'phishing'
+  | 'malware';
+
+export interface SecurityReport {
+  id: string;
+  module: ReportModule;
+  title: string;
+  target: string;
+  summary: string;
+  riskLevel: FindingSeverity | 'safe';
+  score?: number;
+  findings: SecurityFinding[];
+  metadata?: Record<string, string>;
+  createdAt: string;
+}
+
+export type DeviceTrust = 'trusted' | 'review' | 'quarantine';
+export type DeviceCategory = 'router' | 'server' | 'workstation' | 'mobile' | 'iot' | 'other';
+
+export interface NetworkDevice {
+  id: string;
+  name: string;
+  ip: string;
+  mac?: string;
+  category: DeviceCategory;
+  trust: DeviceTrust;
+  notes?: string;
+  lastChecked: string;
+}
+
+export interface PendingConfirmation {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone?: 'warning' | 'danger';
+  onConfirm: () => void;
+}
+
 export const DEFAULT_SOUL: SoulConfig = {
   assistantName: 'Signal Hackers AI',
   userName: 'Friend',
@@ -144,7 +214,7 @@ export const DEFAULT_SOUL: SoulConfig = {
   tone: 'caring',
   voice: 'Kore',
   customInstructions:
-    'Be warm, attentive, concise, and helpful. When speaking Bengali, use natural spoken Bangladeshi Bengali mixed lightly with everyday English words where natural. Always remind the user kindly if their real battery level is below 30% and not charging.',
+    'Act as an ethical, defensive cybersecurity mentor and helpful daily companion. Explain concepts clearly in Bengali or English with step-by-step defensive guidance. Never provide instructions for unauthorized access, credential theft, malware, or attacks on systems without explicit authorization.',
   batteryAlerts: true,
   autoSpeak: true,
   proactiveGreeting: true,
@@ -153,13 +223,13 @@ export const DEFAULT_SOUL: SoulConfig = {
 export const INITIAL_MEMORIES: MemoryItem[] = [
   {
     id: 'mem-1',
-    fact: 'Prefers concise, natural Bengali responses mixed with everyday English tech terms.',
+    fact: 'Prefers concise, natural Bengali or English defensive cybersecurity explanations.',
     category: 'preference',
     createdAt: new Date().toISOString(),
   },
   {
     id: 'mem-2',
-    fact: 'Interested in AI apps, mobile tools, and daily technology headlines.',
+    fact: 'Focused on ethical hacking labs, web defense, and daily security advisories.',
     category: 'work',
     createdAt: new Date().toISOString(),
   },

@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import express from 'express';
 import http from 'http';
+import https from 'https';
+import dns from 'dns/promises';
+import net from 'net';
+import tls from 'tls';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -800,7 +804,286 @@ async function createApp() {
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, hasKey: Boolean(GEMINI_API_KEY) });
+    res.json({
+      ok: true,
+      hasKey: Boolean(GEMINI_API_KEY),
+      hasReputationKey: Boolean(process.env.ABUSEIPDB_API_KEY),
+    });
+  });
+
+  function isPrivateOrReservedIp(ip: string): boolean {
+    const clean = ip.toLowerCase();
+    if (clean.startsWith('::ffff:')) {
+      return isPrivateOrReservedIp(clean.slice(7));
+    }
+    const version = net.isIP(clean);
+    if (version === 4) {
+      const parts = clean.split('.').map(Number);
+      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+    if (version === 6) {
+      if (clean === '::1' || clean === '::') return true;
+      if (clean.startsWith('fc') || clean.startsWith('fd')) return true;
+      if (clean.startsWith('fe80') || clean.startsWith('ff')) return true;
+      return false;
+    }
+    return true;
+  }
+
+  function extractPublicHostname(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 253) return null;
+    try {
+      const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+        return null;
+      }
+      if (!/^[a-z0-9.-]+$/.test(host) || !host.includes('.')) return null;
+      return host;
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/cyber/website-check', async (req, res) => {
+    try {
+      if (req.body?.authorized !== true) {
+        res.status(400).json({
+          error: 'Explicit authorization confirmation is required before running a website check.',
+        });
+        return;
+      }
+      const hostname = extractPublicHostname(String(req.body?.domain || ''));
+      if (!hostname) {
+        res.status(400).json({ error: 'Enter a valid public domain name (e.g., example.com).' });
+        return;
+      }
+
+      const resolved = await dns.lookup(hostname, { all: true });
+      if (!resolved.length || resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+        res.status(400).json({
+          error: 'Checks against private, loopback, or reserved IP addresses are blocked.',
+        });
+        return;
+      }
+
+      const targetIp = resolved.find((r) => r.family === 4)?.address || resolved[0].address;
+      const targetFamily: 4 | 6 =
+        (resolved.find((r) => r.address === targetIp)?.family ?? 4) === 6 ? 6 : 4;
+
+      // DNS records lookup
+      const dnsRecords: Record<string, string[]> = {};
+      await Promise.all([
+        dns.resolve4(hostname).then((r) => { dnsRecords.A = r; }).catch(() => { dnsRecords.A = []; }),
+        dns.resolve6(hostname).then((r) => { dnsRecords.AAAA = r; }).catch(() => { dnsRecords.AAAA = []; }),
+        dns.resolveMx(hostname).then((r) => { dnsRecords.MX = r.map((m) => `${m.priority} ${m.exchange}`); }).catch(() => { dnsRecords.MX = []; }),
+        dns.resolveTxt(hostname).then((r) => { dnsRecords.TXT = r.map((t) => t.join('')).slice(0, 8); }).catch(() => { dnsRecords.TXT = []; }),
+        dns.resolveNs(hostname).then((r) => { dnsRecords.NS = r; }).catch(() => { dnsRecords.NS = []; }),
+      ]);
+
+      // Read TLS certificate safely without altering remote state
+      const sslInfo = await new Promise<Record<string, unknown> | null>((resolve) => {
+        const socket = tls.connect(
+          {
+            host: targetIp,
+            port: 443,
+            servername: hostname,
+            timeout: 5000,
+            rejectUnauthorized: false,
+          },
+          () => {
+            try {
+              const cert = socket.getPeerCertificate();
+              const validToMs = cert?.valid_to ? Date.parse(cert.valid_to) : NaN;
+              const daysRemaining = Number.isFinite(validToMs)
+                ? Math.floor((validToMs - Date.now()) / (1000 * 60 * 60 * 24))
+                : null;
+              resolve({
+                authorized: socket.authorized,
+                authorizationError: socket.authorizationError || null,
+                protocol: socket.getProtocol() || 'Unknown',
+                cipher: socket.getCipher()?.name || 'Unknown',
+                subject: cert?.subject?.CN || hostname,
+                issuer: cert?.issuer?.O || cert?.issuer?.CN || 'Unknown',
+                validFrom: cert?.valid_from || null,
+                validTo: cert?.valid_to || null,
+                daysRemaining,
+                san: typeof cert?.subjectaltname === 'string' ? cert.subjectaltname.slice(0, 300) : '',
+              });
+            } catch {
+              resolve(null);
+            } finally {
+              socket.end();
+            }
+          }
+        );
+        socket.on('timeout', () => {
+          socket.destroy();
+          resolve(null);
+        });
+        socket.on('error', () => {
+          resolve(null);
+        });
+      });
+
+      // Safe HEAD request directly to verified public IP (no redirects)
+      const headerResult = await new Promise<{ statusCode: number; headers: Record<string, string> }>(
+        (resolve) => {
+          const request = https.request(
+            {
+              host: targetIp,
+              port: 443,
+              path: '/',
+              method: 'HEAD',
+              servername: hostname,
+              family: targetFamily,
+              timeout: 5000,
+              headers: {
+                Host: hostname,
+                'User-Agent': 'SignalHackersAI-AuthorizedCheck/1.0',
+              },
+            },
+            (response) => {
+              const cleanHeaders: Record<string, string> = {};
+              for (const [k, v] of Object.entries(response.headers)) {
+                if (typeof v === 'string') cleanHeaders[k.toLowerCase()] = v.slice(0, 500);
+                else if (Array.isArray(v)) cleanHeaders[k.toLowerCase()] = v.join('; ').slice(0, 500);
+              }
+              response.resume();
+              resolve({ statusCode: response.statusCode || 0, headers: cleanHeaders });
+            }
+          );
+          request.on('timeout', () => {
+            request.destroy();
+            resolve({ statusCode: 0, headers: {} });
+          });
+          request.on('error', () => {
+            resolve({ statusCode: 0, headers: {} });
+          });
+          request.end();
+        }
+      );
+
+      res.json({
+        hostname,
+        resolvedIp: targetIp,
+        checkedAt: new Date().toISOString(),
+        dns: dnsRecords,
+        ssl: sslInfo,
+        httpStatus: headerResult.statusCode,
+        headers: headerResult.headers,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to complete website check.',
+      });
+    }
+  });
+
+  app.get('/api/cyber/ip-info', async (req, res) => {
+    try {
+      const requested = String(req.query.ip || '').trim();
+      const targetIp = requested;
+      if (targetIp && net.isIP(targetIp) === 0) {
+        res.status(400).json({ error: 'Invalid IP address format.' });
+        return;
+      }
+
+      const apiKey = process.env.ABUSEIPDB_API_KEY?.trim();
+      if (!apiKey) {
+        res.json({
+          ip: targetIp || null,
+          isPrivate: targetIp ? isPrivateOrReservedIp(targetIp) : null,
+          reputationAvailable: false,
+          configured: false,
+          note: 'API key not configured.',
+        });
+        return;
+      }
+
+      if (!targetIp || isPrivateOrReservedIp(targetIp)) {
+        res.json({
+          ip: targetIp || null,
+          isPrivate: targetIp ? isPrivateOrReservedIp(targetIp) : null,
+          reputationAvailable: false,
+          configured: true,
+          note: 'Reputation lookup applies only to public IP addresses.',
+        });
+        return;
+      }
+
+      const url = new URL('https://api.abuseipdb.com/api/v2/check');
+      url.searchParams.set('ipAddress', targetIp);
+      url.searchParams.set('maxAgeInDays', '90');
+      const repRes = await fetch(url.toString(), {
+        headers: { Key: apiKey, Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!repRes.ok) {
+        res.json({
+          ip: targetIp,
+          isPrivate: false,
+          reputationAvailable: false,
+          note: 'Reputation provider returned an error.',
+        });
+        return;
+      }
+      const repJson = (await repRes.json()) as {
+        data?: {
+          abuseConfidenceScore?: number;
+          totalReports?: number;
+          isp?: string;
+          countryCode?: string;
+          usageType?: string;
+        };
+      };
+      res.json({
+        ip: targetIp,
+        isPrivate: false,
+        reputationAvailable: true,
+        reputation: {
+          abuseConfidenceScore: repJson.data?.abuseConfidenceScore ?? 0,
+          totalReports: repJson.data?.totalReports ?? 0,
+          isp: repJson.data?.isp || 'Unknown',
+          countryCode: repJson.data?.countryCode || 'Unknown',
+          usageType: repJson.data?.usageType || 'Unknown',
+        },
+      });
+    } catch {
+      res.status(502).json({ error: 'Unable to complete IP intelligence lookup.' });
+    }
+  });
+
+  app.get('/api/cyber/cve', async (req, res) => {
+    try {
+      const keyword = String(req.query.q || 'critical vulnerability').trim().slice(0, 80);
+      const url = new URL('https://services.nvd.nist.gov/rest/json/cves/2.0');
+      url.searchParams.set('keywordSearch', keyword);
+      url.searchParams.set('resultsPerPage', '8');
+      const nvdRes = await fetch(url.toString(), {
+        headers: { Accept: 'application/json', 'User-Agent': 'SignalHackersAI/1.0' },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!nvdRes.ok) {
+        res.status(502).json({ error: 'NVD CVE feed is temporarily unavailable.' });
+        return;
+      }
+      const data = await nvdRes.json();
+      res.json(data);
+    } catch {
+      res.status(502).json({ error: 'Could not reach NVD CVE feed.' });
+    }
   });
 
   app.post('/api/research', async (req, res) => {
@@ -1530,6 +1813,7 @@ async function createApp() {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
+    app.use('/Signal-hackers-ai-csb', express.static(distDir));
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));

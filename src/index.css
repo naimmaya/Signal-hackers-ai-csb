@@ -25,9 +25,9 @@ body,
   background-color: #030a0f;
   background-image:
     radial-gradient(ellipse 80% 55% at 50% 42%, rgba(14, 116, 144, 0.18), transparent 72%),
-    radial-gradient(circle at 82% 18%, rgba(245, 158, 11, 0.08), transparent 40%),
-    linear-gradient(to right, rgba(20, 148, 178, 0.12) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(20, 148, 178, 0.12) 1px, transparent 1px);
+    radial-gradient(circle at 82% 18%, rgba(16, 185, 129, 0.08), transparent 44%),
+    linear-gradient(to right, rgba(20, 148, 178, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 148, 178, 0.11) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
 }
 
@@ -71,5 +71,41 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .animate-circuit-flow {
     animation: none;
+  }
+}
+
+/* Clean PDF export layout via browser Print dialog */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .archer-grid-bg {
+    background: #ffffff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-report {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .print-report * {
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    background: transparent !important;
   }
 }
