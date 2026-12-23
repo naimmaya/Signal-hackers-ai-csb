@@ -1,0 +1,6 @@
+{
+  "name": "Archer AI",
+  "description": "Real-time voice, vision, web research, memory, and task AI companion.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

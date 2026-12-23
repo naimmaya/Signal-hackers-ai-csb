@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Bengali", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --archer-bg: #030a0f;
+  --archer-grid: rgba(20, 148, 178, 0.14);
+  --archer-surface: rgba(7, 22, 32, 0.82);
+  --archer-border: rgba(34, 211, 238, 0.22);
+  --archer-border-strong: rgba(34, 211, 238, 0.45);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: var(--archer-bg);
+}
+
+.archer-grid-bg {
+  background-color: #030a0f;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 50% 42%, rgba(14, 116, 144, 0.18), transparent 72%),
+    radial-gradient(circle at 82% 18%, rgba(245, 158, 11, 0.08), transparent 40%),
+    linear-gradient(to right, rgba(20, 148, 178, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 148, 178, 0.12) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
+}
+
+.archer-panel {
+  background: linear-gradient(180deg, rgba(8, 25, 36, 0.88) 0%, rgba(4, 14, 22, 0.92) 100%);
+  border: 1px solid rgba(34, 211, 238, 0.22);
+  box-shadow: inset 0 1px 0 rgba(165, 243, 252, 0.06);
+  backdrop-filter: blur(12px);
+}
+
+.archer-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(34, 211, 238, 0.25) transparent;
+}
+
+.archer-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.archer-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.archer-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(34, 211, 238, 0.28);
+  border-radius: 999px;
+}
+
+@keyframes archer-flow-dash {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+.animate-circuit-flow {
+  stroke-dasharray: 8 10;
+  animation: archer-flow-dash 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-circuit-flow {
+    animation: none;
+  }
+}
